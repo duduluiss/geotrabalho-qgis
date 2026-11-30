@@ -14,7 +14,7 @@ about=Connects QGIS directly to Brazil's Ministry of Labour and Employment (MTE)
  .
  [PORTUGUÊS]:
  Plugin desenvolvido para QGIS 4 e QGIS 3 por Luís Eduardo Araújo de Souza. Conecta diretamente à plataforma DardoWeb (bi.trabalho.gov.br) para consultar e espacializar estoques de empregos formais (RAIS Vínculos), estabelecimentos ativos (RAIS Estabelecimentos) e movimentação (CAGED), além de gerar automaticamente relatórios multitemporais, tabelas acadêmicas prontas (Top N municípios com variação percentual, Subtotal, Total Estadual, Quadro Global de Evolução, Porte Médio vínc./planta e Síntese por Mesorregião IBGE para todo o Brasil) e gráficos analíticos em alta resolução (300 DPI) abrangendo vínculo, porte, sexo, escolaridade, faixa etária, imigração (nacionalidade), salários (em SM e R$), hiato salarial de gênero e rotatividade.
-version=1.4.0
+version=1.4.1
 author=Luís Eduardo Araújo de Souza
 email=luisaraujodesouza.geo@gmail.com
 category=Vector
@@ -26,6 +26,8 @@ tracker=https://github.com/duduluiss/geotrabalho-qgis/issues
 experimental=False
 deprecated=False
 changelog=
+ 1.4.1:
+  - Estabilizacao e atualizacao da integracao de malhas IBGE (oficial/intermediaria), melhorias na geracao de camadas na Aba 1, roteamento CAGED e contagem oficial de 5.571 municipios brasileiros
  1.4.0:
   - Recorte territorial avancado: suporte a Macrorregioes do IBGE (Norte, Nordeste, Sudeste, Sul, Centro-Oeste) e filtro por Mesorregiao (137 mesorregioes oficiais) na Aba 1 e modulos analiticos
   - Nova aba '3. Analise Regional e Especializacao' para calculo direto de indicadores de Geografia Economica e Mercado de Trabalho

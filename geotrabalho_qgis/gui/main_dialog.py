@@ -530,11 +530,29 @@ class GeoTrabalhoDialog(QDialog):
         row_sp_mode = QHBoxLayout()
         row_sp_mode.addWidget(QLabel("Geometria:"))
         self.cmb_spatial_mode = QComboBox()
-        self.cmb_spatial_mode.addItem("Baixar malha municipal da API do IBGE (7 dígitos)", "ibge_api")
+        self.cmb_spatial_mode.addItem("Baixar malha municipal oficial do IBGE (7 dígitos)", "ibge_api")
         self.cmb_spatial_mode.addItem("Unir (Join 1:1) com camada municipal já aberta no QGIS", "existing_layer")
         self.cmb_spatial_mode.currentIndexChanged.connect(self._on_spatial_mode_changed)
         row_sp_mode.addWidget(self.cmb_spatial_mode, stretch=1)
         vbox_spatial.addLayout(row_sp_mode)
+
+        self.wid_malha_qual = QWidget()
+        row_malha_qual = QHBoxLayout(self.wid_malha_qual)
+        row_malha_qual.setContentsMargins(0, 0, 0, 0)
+        row_malha_qual.addWidget(QLabel("Qualidade da Malha:"))
+        self.cmb_malha_qualidade = QComboBox()
+        self.cmb_malha_qualidade.addItem("Automática (Oficial Máxima p/ UF | Simplificada p/ Brasil)", "auto")
+        self.cmb_malha_qualidade.addItem("Malha Oficial IBGE 2025 — Qualidade Máxima (Geociências 1:250.000)", "oficial")
+        self.cmb_malha_qualidade.addItem("Alta Resolução Web (API IBGE — Qualidade Máxima)", "maxima")
+        self.cmb_malha_qualidade.addItem("Intermediária (API IBGE — Equilíbrio)", "intermediaria")
+        self.cmb_malha_qualidade.addItem("Simplificada / Leve (Grandes Extensões / Brasil Inteiro)", "minima")
+        self.cmb_malha_qualidade.setToolTip(
+            "Define o nível de detalhamento geométrico da malha municipal do IBGE. "
+            "No modo Automático, Estados/Mesorregiões usam a malha oficial 1:250.000 em máxima qualidade e o Brasil inteiro usa a malha simplificada."
+        )
+        self._prevent_horizontal_stretch(self.cmb_malha_qualidade, min_chars=24, popup_min_w=460)
+        row_malha_qual.addWidget(self.cmb_malha_qualidade, stretch=1)
+        vbox_spatial.addWidget(self.wid_malha_qual)
 
         self.wid_existing = QWidget()
         grid_ex = QGridLayout(self.wid_existing)
@@ -1424,6 +1442,11 @@ class GeoTrabalhoDialog(QDialog):
             oper = "Média"
             col_cruz = "---------Não---------"
 
+        malha_qual = (
+            self.cmb_malha_qualidade.currentData() or "auto"
+            if hasattr(self, "cmb_malha_qualidade")
+            else "auto"
+        )
         params = {
             "source_mode": "online",
             "spatial_mode": "ibge_api",
@@ -1439,6 +1462,7 @@ class GeoTrabalhoDialog(QDialog):
             "filtro_codigo": filtro_codigo,
             "filtro_texto": filtro_texto,
             "symbology": symb,
+            "malha_qualidade": malha_qual,
             "is_caged": False,
         }
 
@@ -1526,7 +1550,7 @@ class GeoTrabalhoDialog(QDialog):
                 report(80, "Obtendo malha municipal do IBGE (cache local ou download)...")
                 geojson_path = IbgeMalhasClient().fetch_geojson_for_ufs(
                     result.detected_ufs,
-                    qualidade="auto",
+                    qualidade=params.get("malha_qualidade", "auto"),
                     progress_callback=report,
                 )
             report(95, "Montando camada temática no QGIS...")
@@ -1974,6 +1998,8 @@ class GeoTrabalhoDialog(QDialog):
     def _on_spatial_mode_changed(self) -> None:
         is_existing = self.cmb_spatial_mode.currentData() == "existing_layer"
         self.wid_existing.setVisible(is_existing)
+        if hasattr(self, "wid_malha_qual"):
+            self.wid_malha_qual.setVisible(not is_existing)
 
     def _populate_project_layers(self) -> None:
         self.cmb_existing_layer.clear()
@@ -2193,6 +2219,11 @@ class GeoTrabalhoDialog(QDialog):
             params["ibge_field"] = self.cmb_ibge_field.currentText()
 
         params["symbology"] = self.cmb_symbology.currentData()
+        params["malha_qualidade"] = (
+            self.cmb_malha_qualidade.currentData() or "auto"
+            if hasattr(self, "cmb_malha_qualidade")
+            else "auto"
+        )
         params["is_caged"] = source_mode == "online" and self.cmb_cubo.currentData() == "caged"
 
         client = self.client
@@ -2227,7 +2258,7 @@ class GeoTrabalhoDialog(QDialog):
                 report(82, "Obtendo malha municipal do IBGE (cache local ou download)...")
                 geojson_path = IbgeMalhasClient().fetch_geojson_for_ufs(
                     result.detected_ufs,
-                    qualidade="auto",
+                    qualidade=params.get("malha_qualidade", "auto"),
                     progress_callback=report,
                 )
             report(94, f"Dados prontos: {len(result.records):,} municípios. Montando a camada...".replace(",", "."))
@@ -2273,6 +2304,7 @@ class GeoTrabalhoDialog(QDialog):
             out_layer = GeoTrabalhoLayerBuilder.build_layer_from_ibge_api(
                 result=result,
                 layer_name=layer_name,
+                qualidade=params.get("malha_qualidade", "auto"),
                 keep_unmatched_polygons=True,
                 geojson_path=payload["geojson_path"],
                 filtro_meso=filtro_meso,

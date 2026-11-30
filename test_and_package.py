@@ -95,9 +95,15 @@ def test_dardo_parser():
 
 def test_ibge_api():
     client = IbgeMalhasClient()
-    path = client.fetch_geojson_for_ufs(["SC"], qualidade="minima")
-    assert os.path.exists(path) and os.path.getsize(path) > 1000
-    print(f"[OK] IbgeMalhasClient validado! Cache: {path}")
+    path_oficial = client.fetch_geojson_for_ufs(["DF"], qualidade="auto")
+    assert os.path.exists(path_oficial), f"Arquivo não encontrado: {path_oficial}"
+    assert path_oficial.lower().endswith("df_municipios_2025.shp"), f"Esperado DF_Municipios_2025.shp, obtido: {path_oficial}"
+    assert os.path.getsize(path_oficial) > 100_000, f"Shapefile oficial muito pequeno: {os.path.getsize(path_oficial)} bytes"
+
+    path_min = client.fetch_geojson_for_ufs(["SC"], qualidade="minima")
+    assert os.path.exists(path_min) and path_min.lower().endswith(".geojson")
+    assert os.path.getsize(path_min) > 1000
+    print(f"[OK] IbgeMalhasClient validado! Oficial UF: {path_oficial} | Simplificada: {path_min}")
 
 
 def package_and_sync():

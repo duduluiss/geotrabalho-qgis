@@ -5,6 +5,7 @@ Compatível com QGIS 4 (PyQt6 / Qt6) e QGIS 3 (PyQt5 / Qt5).
 """
 
 import colorsys
+import json
 import logging
 import os
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -13,6 +14,7 @@ from qgis.core import (
     QgsCategorizedSymbolRenderer,
     QgsCentroidFillSymbolLayer,
     QgsCoordinateReferenceSystem,
+    QgsCoordinateTransform,
     QgsFeature,
     QgsFeatureRequest,
     QgsField,
@@ -91,6 +93,16 @@ class GeoTrabalhoLayerBuilder:
             fields.append(create_qgs_field(name, ftype))
         return fields
 
+    @staticmethod
+    def _detect_ibge_field(layer: QgsVectorLayer) -> str:
+        """Detecta o campo do código IBGE municipal na camada vetorial (.shp oficial ou GeoJSON API)."""
+        field_names = [f.name() for f in layer.fields()]
+        upper_map = {fn.upper(): fn for fn in field_names}
+        for cand in ("CD_MUN", "CODAREA", "CD_MUN_IBGE", "COD_IBGE", "CD_IBGE"):
+            if cand in upper_map:
+                return upper_map[cand]
+        return "codarea"
+
     @classmethod
     def build_layer_from_ibge_api(
         cls,
@@ -103,8 +115,8 @@ class GeoTrabalhoLayerBuilder:
         filtro_meso: Optional[str] = None,
     ) -> QgsVectorLayer:
         """
-        Monta a camada a partir da malha do IBGE. Se `geojson_path` já tiver sido obtido
-        (ex.: baixado em segundo plano), nenhum acesso à rede é feito aqui.
+        Monta a camada a partir da malha do IBGE (.shp oficial, .geojson ou .manifest.json multi-UF).
+        Se `geojson_path` já tiver sido obtido em segundo plano, nenhum acesso à rede é feito aqui.
         """
         if not geojson_path:
             client = IbgeMalhasClient()
@@ -112,6 +124,46 @@ class GeoTrabalhoLayerBuilder:
                 result.detected_ufs,
                 qualidade=qualidade,
                 progress_callback=progress_callback,
+            )
+
+        if geojson_path.endswith(".manifest.json"):
+            try:
+                with open(geojson_path, "r", encoding="utf-8") as mf:
+                    mdata = json.load(mf)
+                layer_paths = [p for p in (mdata.get("paths") or []) if p]
+            except (OSError, ValueError) as exc:
+                try:
+                    os.remove(geojson_path)
+                except OSError:
+                    pass
+                raise RuntimeError(f"Manifesto de malha IBGE inválido ({exc}). Execute novamente.")
+
+            loaded_layers: List[QgsVectorLayer] = []
+            for idx, lpath in enumerate(layer_paths):
+                lyr = QgsVectorLayer(lpath, f"ibge_malha_temp_{idx}", "ogr")
+                if not lyr.isValid():
+                    try:
+                        os.remove(geojson_path)
+                    except OSError:
+                        pass
+                    raise RuntimeError(
+                        f"Falha ao carregar uma das malhas do IBGE ({os.path.basename(lpath)}). "
+                        "Execute novamente para baixar a malha."
+                    )
+                loaded_layers.append(lyr)
+
+            if not loaded_layers:
+                raise RuntimeError("Nenhuma camada válida encontrada no manifesto de malha IBGE.")
+
+            primary_layer = loaded_layers[0]
+            return cls.build_layer_from_existing_layer(
+                result=result,
+                source_layer=primary_layer,
+                ibge_field=cls._detect_ibge_field(primary_layer),
+                layer_name=layer_name,
+                keep_unmatched_polygons=keep_unmatched_polygons,
+                filtro_meso=filtro_meso,
+                extra_source_layers=loaded_layers[1:],
             )
 
         ibge_layer = QgsVectorLayer(geojson_path, "ibge_malha_temp", "ogr")
@@ -126,10 +178,11 @@ class GeoTrabalhoLayerBuilder:
                 "Execute novamente para baixar a malha."
             )
 
+        ibge_field = cls._detect_ibge_field(ibge_layer)
         return cls.build_layer_from_existing_layer(
             result=result,
             source_layer=ibge_layer,
-            ibge_field="codarea",
+            ibge_field=ibge_field,
             layer_name=layer_name,
             keep_unmatched_polygons=keep_unmatched_polygons,
             filtro_meso=filtro_meso,
@@ -144,6 +197,7 @@ class GeoTrabalhoLayerBuilder:
         layer_name: str = "GeoTrabalho_Espacializado",
         keep_unmatched_polygons: bool = True,
         filtro_meso: Optional[str] = None,
+        extra_source_layers: Optional[List[QgsVectorLayer]] = None,
     ) -> QgsVectorLayer:
         crs_authid = source_layer.crs().authid() or "EPSG:4674"
         mem_layer = QgsVectorLayer(f"MultiPolygon?crs={crs_authid}", layer_name, "memory")
@@ -159,64 +213,77 @@ class GeoTrabalhoLayerBuilder:
         mapper = MunicipalityMapper.instance()
         out_features: List[QgsFeature] = []
 
-        for src_feat in source_layer.getFeatures():
-            raw_code = str(src_feat[ibge_field] or "").strip()
-            clean_code = mapper.format_ibge_code(raw_code)
+        layers_to_read = [source_layer] + list(extra_source_layers or [])
+        dst_crs = mem_layer.crs()
+        proj_inst = QgsProject.instance()
 
-            # Filtro opcional por Mesorregião
-            if filtro_meso and filtro_meso.strip():
-                reg_check = mapper.get_regional_info(clean_code)
-                if (reg_check.get("meso") or "").strip().lower() != filtro_meso.strip().lower():
+        for lyr_idx, cur_layer in enumerate(layers_to_read):
+            cur_field = ibge_field if (lyr_idx == 0 and cur_layer.fields().indexFromName(ibge_field) >= 0) else cls._detect_ibge_field(cur_layer)
+            xform = None
+            if cur_layer.crs().isValid() and dst_crs.isValid() and cur_layer.crs() != dst_crs:
+                xform = QgsCoordinateTransform(cur_layer.crs(), dst_crs, proj_inst)
+
+            for src_feat in cur_layer.getFeatures():
+                raw_code = str(src_feat[cur_field] or "").strip()
+                clean_code = mapper.format_ibge_code(raw_code)
+
+                # Filtro opcional por Mesorregião
+                if filtro_meso and filtro_meso.strip():
+                    reg_check = mapper.get_regional_info(clean_code)
+                    if (reg_check.get("meso") or "").strip().lower() != filtro_meso.strip().lower():
+                        continue
+
+                rec = by_ibge7.get(clean_code)
+                if rec is None and len(clean_code) >= 6:
+                    rec = by_ibge6.get(clean_code[:6])
+
+                if rec is None and not keep_unmatched_polygons:
                     continue
 
-            rec = by_ibge7.get(clean_code)
-            if rec is None and len(clean_code) >= 6:
-                rec = by_ibge6.get(clean_code[:6])
+                new_feat = QgsFeature(out_fields)
+                geom = QgsGeometry(src_feat.geometry())
+                if xform is not None and not geom.isEmpty():
+                    geom.transform(xform)
+                new_feat.setGeometry(geom)
 
-            if rec is None and not keep_unmatched_polygons:
-                continue
+                if rec is not None:
+                    attrs = [
+                        rec.get(name, 0.0 if ftype == "float" else (0 if ftype == "int" else ""))
+                        for name, ftype in result.field_specs
+                    ]
+                else:
+                    info = mapper.by_ibge.get(clean_code, {})
+                    nm_official = info.get("nome", "")
+                    uf_official = info.get("uf", "")
+                    reg_info = mapper.get_regional_info(clean_code)
+                    macro_official = mapper.get_macrorregiao_for_uf(uf_official)
+                    attrs = []
+                    for name, ftype in result.field_specs:
+                        if name == "CD_MUN_IBGE":
+                            attrs.append(clean_code)
+                        elif name == "NM_MUN":
+                            attrs.append(nm_official)
+                        elif name == "SG_UF":
+                            attrs.append(uf_official)
+                        elif name == "MACRORREGIAO":
+                            attrs.append(macro_official)
+                        elif name == "MESORREGIAO":
+                            attrs.append(reg_info.get("meso", "Outras"))
+                        elif name == "MICRORREGIAO":
+                            attrs.append(reg_info.get("micro", "Outras"))
+                        elif name == "PREDOMINANTE":
+                            attrs.append("Sem registros")
+                        elif name == "ESPECIALIZ":
+                            attrs.append("Sem registros")
+                        elif ftype == "float":
+                            attrs.append(0.0)
+                        elif ftype == "int":
+                            attrs.append(0)
+                        else:
+                            attrs.append("")
 
-            new_feat = QgsFeature(out_fields)
-            new_feat.setGeometry(src_feat.geometry())
-
-            if rec is not None:
-                attrs = [
-                    rec.get(name, 0.0 if ftype == "float" else (0 if ftype == "int" else ""))
-                    for name, ftype in result.field_specs
-                ]
-            else:
-                info = mapper.by_ibge.get(clean_code, {})
-                nm_official = info.get("nome", "")
-                uf_official = info.get("uf", "")
-                reg_info = mapper.get_regional_info(clean_code)
-                macro_official = mapper.get_macrorregiao_for_uf(uf_official)
-                attrs = []
-                for name, ftype in result.field_specs:
-                    if name == "CD_MUN_IBGE":
-                        attrs.append(clean_code)
-                    elif name == "NM_MUN":
-                        attrs.append(nm_official)
-                    elif name == "SG_UF":
-                        attrs.append(uf_official)
-                    elif name == "MACRORREGIAO":
-                        attrs.append(macro_official)
-                    elif name == "MESORREGIAO":
-                        attrs.append(reg_info.get("meso", "Outras"))
-                    elif name == "MICRORREGIAO":
-                        attrs.append(reg_info.get("micro", "Outras"))
-                    elif name == "PREDOMINANTE":
-                        attrs.append("Sem registros")
-                    elif name == "ESPECIALIZ":
-                        attrs.append("Sem registros")
-                    elif ftype == "float":
-                        attrs.append(0.0)
-                    elif ftype == "int":
-                        attrs.append(0)
-                    else:
-                        attrs.append("")
-
-            new_feat.setAttributes(attrs)
-            out_features.append(new_feat)
+                new_feat.setAttributes(attrs)
+                out_features.append(new_feat)
 
         provider.addFeatures(out_features)
         mem_layer.updateExtents()
